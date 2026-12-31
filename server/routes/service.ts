@@ -6,6 +6,7 @@ import type {
   ServiceCommonServer,
   ServiceCommonServerWithDetails,
 } from '@server/interfaces/api/serviceInterfaces';
+import { findSeriesHoldingShow } from '@server/lib/seasonMatcher';
 import { getSettings } from '@server/lib/settings';
 import logger from '@server/logger';
 import { Router } from 'express';
@@ -210,6 +211,45 @@ serviceRoutes.get<{ tmdbId: string }>(
         status: 500,
         message: 'Something went wrong trying to fetch series information',
       });
+    }
+  }
+);
+
+serviceRoutes.get<{ tmdbId: string }>(
+  '/tvdb/match/:tmdbId',
+  async (req, res) => {
+    try {
+      const sonarrSettings = getSettings().sonarr[0];
+      const tmdb = new TheMovieDb();
+      const show = await tmdb.getTvShow({
+        tvId: Number(req.params.tmdbId),
+        language: 'en',
+      });
+
+      const sonarr = new SonarrAPI({
+        apiKey: sonarrSettings.apiKey,
+        url: SonarrAPI.buildUrl(sonarrSettings, '/api/v3'),
+      });
+
+      const tvdbId = await findSeriesHoldingShow({
+        tmdb,
+        tvdb: await Tvdb.getInstance(),
+        show,
+        // the ones a person would be offered
+        candidates: (await sonarr.getSeriesByTitle(show.name))
+          .slice(0, 6)
+          .map((candidate) => candidate.tvdbId),
+      });
+
+      return res.status(200).json({ tvdbId });
+    } catch (e) {
+      logger.warn('Could not match a series by its air dates', {
+        label: 'Media Request',
+        message: e.message,
+      });
+
+      // the person is asked to pick instead
+      return res.status(200).json({ tvdbId: null });
     }
   }
 );

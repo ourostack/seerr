@@ -24,6 +24,11 @@ import Season from '@server/entity/Season';
 import SeasonRequest from '@server/entity/SeasonRequest';
 import notificationManager, { Notification } from '@server/lib/notifications';
 import {
+  findSeriesHoldingShow,
+  getTmdbSeasonAirDates,
+  matchSeasons,
+} from '@server/lib/seasonMatcher';
+import {
   isAnimeMedia,
   resolveService,
   resolveServiceDefaults,
@@ -611,6 +616,83 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
     }
   }
 
+  // TMDB can list a later season of a series as a show of its own, numbered from 1 again
+  private async mapSeasonsByAirDates(
+    manager: EntityManager,
+    media: Media,
+    seasonNumbers: number[],
+    tvdbId: number
+  ): Promise<boolean> {
+    try {
+      const tvdb = await Tvdb.getInstance();
+      const matches = matchSeasons(
+        await getTmdbSeasonAirDates(
+          new TheMovieDb(),
+          media.tmdbId,
+          seasonNumbers
+        ),
+        await tvdb.getOfficialSeasonAirDates(tvdbId)
+      );
+
+      if (!matches) {
+        return false;
+      }
+
+      for (const [seasonNumber, dispatchedSeasonNumber] of matches) {
+        const season = media.seasons.find(
+          (s) => s.seasonNumber === seasonNumber
+        );
+
+        if (season) {
+          season.dispatchedSeasonNumber = dispatchedSeasonNumber;
+        } else {
+          media.seasons.push(
+            new Season({ seasonNumber, dispatchedSeasonNumber })
+          );
+        }
+      }
+
+      await manager.getRepository(Media).save(media);
+
+      logger.info('Matched requested seasons to TheTVDB by their air dates', {
+        label: 'Media Request',
+        mediaId: media.id,
+        tvdbId,
+        seasons: Object.fromEntries(matches),
+      });
+
+      return true;
+    } catch (e) {
+      logger.warn('Could not match requested seasons by their air dates', {
+        label: 'Media Request',
+        mediaId: media.id,
+        tvdbId,
+        errorMessage: e.message,
+      });
+
+      return false;
+    }
+  }
+
+  // the series Sonarr finds under the show's name that holds all its seasons
+  private async findSeriesByAirDates(
+    sonarr: SonarrAPI,
+    series: TmdbTvDetails
+  ): Promise<number | null> {
+    try {
+      return await findSeriesHoldingShow({
+        tmdb: new TheMovieDb(),
+        tvdb: await Tvdb.getInstance(),
+        show: series,
+        candidates: (await sonarr.getSeriesByTitle(series.name))
+          .slice(0, 6)
+          .map((candidate) => candidate.tvdbId),
+      });
+    } catch {
+      return null;
+    }
+  }
+
   private async checkSeasonNumbering(
     entity: MediaRequest,
     manager: EntityManager,
@@ -684,7 +766,19 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
       );
     });
 
-    if (tvdbSeasons.length > 0 && unmatchedSeasons.length > 0) {
+    if (
+      tvdbSeasons.length > 0 &&
+      unmatchedSeasons.length > 0 &&
+      !(
+        listedTvdbId == null &&
+        (await this.mapSeasonsByAirDates(
+          manager,
+          media,
+          unmatchedSeasons,
+          tvdbId
+        ))
+      )
+    ) {
       const requestRepository = manager.getRepository(MediaRequest);
       entity.status = MediaRequestStatus.FAILED;
       entity.failureReason =
@@ -837,7 +931,9 @@ export class MediaRequestSubscriber implements EntitySubscriberInterface<MediaRe
           const tvdb = await Tvdb.getInstance().catch(() => null);
           tvdbId =
             (await tvdb?.resolveTvdbId(media.tmdbId)) ??
-            (await sonarr.getSeriesByTmdbId(media.tmdbId))?.tvdbId;
+            (await sonarr.getSeriesByTmdbId(media.tmdbId))?.tvdbId ??
+            (await this.findSeriesByAirDates(sonarr, series)) ??
+            undefined;
         }
 
         if (!tvdbId) {

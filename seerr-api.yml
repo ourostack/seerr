@@ -7669,6 +7669,31 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/SonarrSeries'
+  /service/tvdb/match/{tmdbId}:
+    get:
+      summary: Find the TheTVDB series that holds a TMDB show
+      description: Returns the only series Sonarr offers for the show's name whose seasons aired on the same days, or null.
+      tags:
+        - service
+      parameters:
+        - in: path
+          name: tmdbId
+          required: true
+          schema:
+            type: number
+            example: 0
+      responses:
+        '200':
+          description: Request successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tvdbId:
+                    type: number
+                    nullable: true
+                    example: 314087
   /service/tvdb/{tvdbId}/seasons:
     get:
       summary: Get official seasons from TheTVDB

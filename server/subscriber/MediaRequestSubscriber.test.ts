@@ -26,6 +26,7 @@ import SeasonRequest from '@server/entity/SeasonRequest';
 import { User } from '@server/entity/User';
 import { Notification } from '@server/lib/notifications';
 import { Permission } from '@server/lib/permissions';
+import type { SeasonAirDates } from '@server/lib/seasonMatcher';
 import { MetadataProviderType, getSettings } from '@server/lib/settings';
 import { MediaRequestSubscriber } from '@server/subscriber/MediaRequestSubscriber';
 import { setupTestDb } from '@server/test/db';
@@ -44,6 +45,21 @@ Object.defineProperty(TheMovieDb.prototype, 'getTvShow', {
 
       return tvShow;
     };
+  },
+  set() {},
+  configurable: true,
+});
+
+let seasonAirDays: string[] = [];
+
+Object.defineProperty(TheMovieDb.prototype, 'getTvSeason', {
+  get() {
+    return async () => ({
+      episodes: seasonAirDays.map((air_date, i) => ({
+        episode_number: i + 1,
+        air_date,
+      })),
+    });
   },
   set() {},
   configurable: true,
@@ -117,6 +133,7 @@ function stubProviders({
   resolveTvdbId = null,
   officialSeasons = [],
   sonarrSeries = null,
+  seasonAirDates,
   addSeriesError,
 }: {
   resolveTvdbId?: number | null | (() => Promise<number | null>);
@@ -126,6 +143,7 @@ function stubProviders({
     | Error
     | ((tvdbId: number) => TvdbOfficialSeason[]);
   sonarrSeries?: Partial<SonarrSeries> | null;
+  seasonAirDates?: Record<number, SeasonAirDates[]>;
   addSeriesError?: Error;
 }) {
   mock.method(
@@ -135,6 +153,8 @@ function stubProviders({
       ({
         resolveTvdbId: async () =>
           typeof resolveTvdbId === 'function' ? resolveTvdbId() : resolveTvdbId,
+        getOfficialSeasonAirDates: async (tvdbId: number) =>
+          seasonAirDates?.[tvdbId] ?? [],
         getOfficialSeasons: async (tvdbId: number) => {
           if (officialSeasons instanceof Error) {
             throw officialSeasons;
@@ -1193,6 +1213,66 @@ describe('MediaRequestSubscriber sendToSonarr, season guard', () => {
         [1, null],
         [2, 2],
       ]
+    );
+  });
+});
+
+describe('MediaRequestSubscriber sendToSonarr, a show TheTVDB keeps as a later season', () => {
+  // TMDB lists the 2026 Grand Tour on its own, TheTVDB as season 7 of the 2016 one
+  const airDates = (seasonNumber: number, dates: string[]): SeasonAirDates => ({
+    seasonNumber,
+    episodes: dates.map((aired, i) => ({ episodeNumber: i + 1, aired })),
+  });
+  const oldShow = [
+    airDates(1, ['2016-11-18', '2016-11-25']),
+    airDates(7, ['2026-09-04', '2026-09-04']),
+  ];
+  const officialSeasons = [
+    { seasonNumber: 1, firstAired: '2016-11-18' },
+    { seasonNumber: 7, firstAired: '2026-09-04' },
+  ];
+
+  const stubNameSearch = (tvdbIds: number[]) =>
+    mock.method(SonarrAPI.prototype, 'getSeriesByTitle', async () =>
+      tvdbIds.map((tvdbId) => ({ tvdbId }))
+    );
+
+  it('sends the season that aired on the same days when nobody picked a series', async () => {
+    tvShow = fakeShow(329471, [{ season_number: 1, air_date: '2026-09-04' }]);
+    const addSeries = stubProviders({
+      officialSeasons,
+      seasonAirDates: { 314087: oldShow },
+    });
+    seasonAirDays = ['2026-09-04', '2026-09-04'];
+    stubNameSearch([232711, 314087]);
+
+    const { entity, media } = await seedApprovedRequest(329471, [1]);
+    await run(entity);
+
+    const sent = addSeries.calls[0].arguments[0] as AddSeriesOptions;
+    assert.strictEqual(sent.tvdbid, 314087);
+    assert.deepStrictEqual(sent.seasons, [7]);
+
+    const saved = await storedMedia(media.id);
+    assert.strictEqual(saved.tvdbId, 314087);
+    assert.strictEqual(saved.seasons[0].dispatchedSeasonNumber, 7);
+  });
+
+  it('fails instead of sending season 1 when no season aired on the same days', async () => {
+    tvShow = fakeShow(329472, [{ season_number: 1, air_date: '2026-09-04' }]);
+    const addSeries = stubProviders({
+      officialSeasons,
+      seasonAirDates: { 314087: oldShow },
+    });
+    seasonAirDays = ['2026-09-04', '2026-09-11'];
+
+    const { entity } = await seedApprovedRequest(329472, [1], 314087);
+    await run(entity);
+
+    assert.strictEqual(addSeries.callCount(), 0);
+    assert.strictEqual(
+      (await storedRequest(entity.id)).failureReason,
+      MediaRequestFailureReason.SEASON_NUMBERING_MISMATCH
     );
   });
 });

@@ -20,6 +20,7 @@ import {
   type TvdbTvDetails,
 } from '@server/api/tvdb/interfaces';
 import cacheManager, { type AvailableCacheIds } from '@server/lib/cache';
+import type { SeasonAirDates } from '@server/lib/seasonMatcher';
 import logger from '@server/logger';
 
 interface TvdbConfig {
@@ -354,6 +355,26 @@ class Tvdb extends ExternalAPI implements TvShowProvider {
           firstAired: airDates[0] ?? null,
         };
       });
+  }
+
+  public async getOfficialSeasonAirDates(
+    tvdbId: number
+  ): Promise<SeasonAirDates[]> {
+    await this.refreshToken();
+
+    const { seasons, episodes } = await this.fetchTvdbShowData(tvdbId);
+
+    return (seasons ?? [])
+      .filter((season) => season.type?.type === 'official' && season.number > 0)
+      .map((season) => ({
+        seasonNumber: season.number,
+        episodes: (episodes ?? [])
+          .filter((episode) => episode.seasonNumber === season.number)
+          .map((episode) => ({
+            episodeNumber: episode.number,
+            aired: episode.aired,
+          })),
+      }));
   }
 
   private async enrichTmdbShowWithTvdbData(

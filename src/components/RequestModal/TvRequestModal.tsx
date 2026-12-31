@@ -89,7 +89,13 @@ const TvRequestModal = ({
   }>({
     show: true,
   });
-  const [tvdbId, setTvdbId] = useState<number | undefined>(undefined);
+  const [pickedTvdbId, setTvdbId] = useState<number | undefined>(undefined);
+  const needsMatch = !!data && !data.externalIds.tvdbId;
+  const { data: match, error: matchError } = useSWR<{ tvdbId: number | null }>(
+    needsMatch ? `/api/v1/service/tvdb/match/${tmdbId}` : null
+  );
+  const matching = needsMatch && !match && !matchError;
+  const tvdbId = pickedTvdbId ?? match?.tvdbId ?? undefined;
   const { data: quota } = useSWR<QuotaResponse>(
     user &&
       (!requestOverrides?.user?.id || hasPermission(Permission.MANAGE_USERS))
@@ -400,7 +406,12 @@ const TvRequestModal = ({
 
   const isOwner = editRequest && editRequest.requestedBy.id === user?.id;
 
-  return data && !error && !data.externalIds.tvdbId && searchModal.show ? (
+  return data &&
+    !error &&
+    needsMatch &&
+    !matching &&
+    !match?.tvdbId &&
+    searchModal.show ? (
     <SearchByNameModal
       tvdbId={tvdbId}
       setTvdbId={setTvdbId}
@@ -415,9 +426,9 @@ const TvRequestModal = ({
     />
   ) : (
     <Modal
-      loading={!data && !error}
+      loading={(!data && !error) || matching}
       backgroundClickable
-      onCancel={tvdbId ? () => setSearchModal({ show: true }) : onCancel}
+      onCancel={pickedTvdbId ? () => setSearchModal({ show: true }) : onCancel}
       onOk={() =>
         editRequest
           ? hasPermission(Permission.MANAGE_REQUESTS)
@@ -482,7 +493,7 @@ const TvRequestModal = ({
       cancelText={
         editRequest
           ? intl.formatMessage(globalMessages.close)
-          : tvdbId
+          : pickedTvdbId
             ? intl.formatMessage(globalMessages.back)
             : intl.formatMessage(globalMessages.cancel)
       }
