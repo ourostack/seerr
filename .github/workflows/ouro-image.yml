@@ -58,3 +58,11 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           labels: org.opencontainers.image.source=https://github.com/ourostack/seerr
+      # the package can only be made public by hand, so the image is also kept here
+      - run: docker pull -q ghcr.io/ourostack/seerr:${{ github.sha }} && docker save ghcr.io/ourostack/seerr:${{ github.sha }} | gzip > seerr-image.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seerr-image
+          path: seerr-image.tgz
+          compression-level: 0
+          retention-days: 90
